@@ -39,6 +39,27 @@ li b{font-variant-numeric:tabular-nums}
 .hist li{cursor:pointer}
 .head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}
 [hidden]{display:none!important}
+.acoes{display:flex;gap:6px;flex-wrap:wrap}
+.dica{color:var(--muted);font-size:14px;margin:0 0 8px}
+.hist li{cursor:default;flex-wrap:nowrap}
+.hist .info{flex:1;cursor:pointer;display:grid;gap:6px}
+.hist .obs{font-size:15px;min-height:38px;padding:6px 10px}
+.hist .del{background:transparent;color:var(--muted);border:1px solid var(--line);min-height:44px;min-width:44px;padding:0;font-size:20px;line-height:1}
+.hist .del:hover{color:var(--accent);border-color:var(--accent)}
+.msg button{margin-left:8px;min-height:32px;padding:4px 10px;font-size:14px}
+#relatorio{display:none}
+@media print{
+  body{background:#fff;color:#000}
+  main{display:none}
+  #relatorio{display:block;font:11pt/1.4 "Schibsted Grotesk",Arial,sans-serif}
+  #relatorio h1{font-size:18pt;margin:0 0 4px}
+  #relatorio p{margin:0 0 12px;color:#444}
+  #relatorio table{width:100%;border-collapse:collapse}
+  #relatorio th,#relatorio td{border:1px solid #999;padding:5px 7px;text-align:left;vertical-align:top}
+  #relatorio th{background:#eee}
+  #relatorio tr{break-inside:avoid}
+  @page{size:A4 landscape;margin:12mm}
+}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -90,10 +111,29 @@ li b{font-variant-numeric:tabular-nums}
   </section>
 
   <section class="panel" id="hist" hidden>
-    <div class="head"><h2>Buscas recentes</h2><button class="ghost" id="limpar">Limpar</button></div>
+    <div class="head">
+      <h2 id="hist-titulo">Buscas salvas</h2>
+      <div class="acoes">
+        <button class="ghost" id="xlsx">Baixar planilha</button>
+        <button class="ghost" id="pdf">Gerar PDF</button>
+        <button class="ghost" id="limpar">Limpar tudo</button>
+      </div>
+    </div>
+    <p class="dica">Exclua as que não interessam. As que ficarem na lista entram no relatório. A observação é opcional (ex.: "no papel consta 55590-000").</p>
     <ul class="hist" id="hist-itens"></ul>
   </section>
 </main>
+
+<section id="relatorio" aria-hidden="true">
+  <h1>Relatório de conferência de CEP</h1>
+  <p id="rel-info"></p>
+  <table>
+    <thead><tr><th>#</th><th>CEP</th><th>Logradouro</th><th>Bairro</th><th>Cidade/UF</th><th>Observação</th></tr></thead>
+    <tbody id="rel-corpo"></tbody>
+  </table>
+</section>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 
 <script>
 {
@@ -220,24 +260,99 @@ $('f-end').addEventListener('submit', async e => {
 /* ---- histórico (localStorage) ---- */
 const KEY = 'buscacep:hist';
 function lerHist() { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } }
+function gravar(h) { try { localStorage.setItem(KEY, JSON.stringify(h)); } catch {} renderHist(); }
 function salvarHist(d) {
-  const h = [d, ...lerHist().filter(x => x.cep !== d.cep)].slice(0, 8);
-  try { localStorage.setItem(KEY, JSON.stringify(h)); } catch {}
-  renderHist();
+  const h = lerHist();
+  const antigo = h.find(x => x.cep === d.cep);
+  const novo = { ...d, obs: antigo?.obs || '', quando: antigo?.quando || Date.now() };
+  gravar([novo, ...h.filter(x => x.cep !== d.cep)].slice(0, 1000));
 }
 function renderHist() {
   const h = lerHist();
   $('hist').hidden = !h.length;
+  $('hist-titulo').textContent = h.length + (h.length === 1 ? ' busca salva' : ' buscas salvas');
   $('hist-itens').innerHTML = h.map((d, i) =>
-    `<li data-i="${i}"><span><b>${esc(d.cep)}</b> · ${esc(d.logradouro || d.localidade)} – ${esc(d.localidade)}/${esc(d.uf)}</span></li>`).join('');
+    `<li data-i="${i}">
+      <div class="info">
+        <span class="abrir"><b>${esc(d.cep)}</b> · ${esc(d.logradouro || d.localidade)}${d.bairro ? ', ' + esc(d.bairro) : ''} – ${esc(d.localidade)}/${esc(d.uf)}</span>
+        <input class="obs" placeholder="Observação (opcional)" value="${esc(d.obs)}" aria-label="Observação para ${esc(d.cep)}">
+      </div>
+      <button class="del" title="Excluir" aria-label="Excluir ${esc(d.cep)}">×</button>
+    </li>`).join('');
 }
-$('hist-itens').onclick = e => {
+
+let removido = null;
+$('hist-itens').addEventListener('click', e => {
   const li = e.target.closest('li[data-i]');
   if (!li) return;
-  const d = lerHist()[+li.dataset.i];
-  aba('cep'); $('cep').value = d.cep; ultimo = d.cep.replace(/\D/g, ''); mostrar(d); msg('');
+  const i = +li.dataset.i, h = lerHist();
+  if (e.target.closest('.del')) {
+    removido = { d: h[i], i };
+    h.splice(i, 1);
+    gravar(h);
+    $('msg').className = 'msg';
+    $('msg').innerHTML = `CEP ${esc(removido.d.cep)} excluído.<button class="ghost" id="desfazer">Desfazer</button>`;
+    $('desfazer').onclick = () => {
+      const h2 = lerHist();
+      h2.splice(Math.min(removido.i, h2.length), 0, removido.d);
+      removido = null; gravar(h2); msg('Exclusão desfeita.', 'ok');
+    };
+    return;
+  }
+  if (e.target.closest('.abrir')) {
+    const d = h[i];
+    aba('cep'); $('cep').value = d.cep; ultimo = d.cep.replace(/\D/g, ''); mostrar(d); msg('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+});
+$('hist-itens').addEventListener('input', e => {
+  if (!e.target.classList.contains('obs')) return;
+  const h = lerHist(), i = +e.target.closest('li').dataset.i;
+  h[i].obs = e.target.value;
+  try { localStorage.setItem(KEY, JSON.stringify(h)); } catch {}
+});
+$('limpar').onclick = () => {
+  if (!confirm('Excluir todas as buscas salvas? Isso não pode ser desfeito.')) return;
+  try { localStorage.removeItem(KEY); } catch {}
+  renderHist(); msg('Lista limpa.');
 };
-$('limpar').onclick = () => { try { localStorage.removeItem(KEY); } catch {} renderHist(); };
+
+/* ---- relatório ---- */
+const hoje = () => new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+const linhas = () => lerHist().slice().reverse(); // ordem em que foram buscados
+
+$('xlsx').onclick = () => {
+  const dados = linhas().map((d, n) => ({
+    '#': n + 1, 'CEP': d.cep, 'Logradouro': d.logradouro, 'Complemento': d.complemento,
+    'Bairro': d.bairro, 'Cidade': d.localidade, 'UF': d.uf, 'Observação': d.obs || '',
+    'Consultado em': d.quando ? new Date(d.quando).toLocaleString('pt-BR') : ''
+  }));
+  const nome = 'relatorio-cep-' + new Date().toLocaleDateString('pt-BR').split('/').reverse().join('-');
+  if (window.XLSX) {
+    const ws = XLSX.utils.json_to_sheet(dados);
+    ws['!cols'] = [4, 11, 38, 18, 24, 22, 5, 36, 18].map(w => ({ wch: w }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Conferência');
+    XLSX.writeFile(wb, nome + '.xlsx');
+  } else { // sem internet para a biblioteca: CSV que o Excel abre
+    const cols = Object.keys(dados[0]);
+    const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    const csv = '﻿' + [cols.map(q).join(';'), ...dados.map(r => cols.map(c => q(r[c])).join(';'))].join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = nome + '.csv'; a.click();
+  }
+  msg('Planilha gerada com ' + dados.length + ' endereço(s).', 'ok');
+};
+
+$('pdf').onclick = () => {
+  const l = linhas();
+  $('rel-info').textContent = l.length + ' endereço(s) · gerado em ' + hoje();
+  $('rel-corpo').innerHTML = l.map((d, n) =>
+    `<tr><td>${n + 1}</td><td>${esc(d.cep)}</td><td>${esc(d.logradouro)}${d.complemento ? ' (' + esc(d.complemento) + ')' : ''}</td><td>${esc(d.bairro)}</td><td>${esc(d.localidade)}/${esc(d.uf)}</td><td>${esc(d.obs)}</td></tr>`
+  ).join('');
+  window.print(); // escolha "Salvar como PDF" no destino
+};
 renderHist();
 }
 </script>
