@@ -49,6 +49,10 @@ textarea{font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--li
 details summary{cursor:pointer;color:var(--muted);font-size:14px;min-height:32px}
 details textarea{width:100%;margin:8px 0}
 #cam-lista li.prov{background:light-dark(#dff0e5,#16301f);border-radius:8px;padding-inline:10px}
+.campos{display:grid;grid-template-columns:9.5em 5em minmax(0,1fr);gap:6px}
+@media(max-width:520px){.campos{grid-template-columns:1fr 1fr}.campos [data-f=obs]{grid-column:1/-1}}
+.sit{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border-radius:99px;background:var(--line);color:var(--ink);margin-left:4px}
+.sit.cor{background:light-dark(#dff0e5,#16301f);color:var(--ok)}.sit.ok{background:light-dark(#e3ecf0,#1b2a33);color:light-dark(#2e6f8e,#8cc3dd)}.sit.nf{background:light-dark(#f8e0db,#3a1a14);color:var(--accent)}
 .tag{display:inline-block;font-size:13px;font-weight:700;color:var(--ok);margin-left:6px}
 .dica{color:var(--muted);font-size:14px;margin:0 0 8px}
 .hist li{cursor:default;flex-wrap:nowrap}
@@ -158,7 +162,7 @@ details textarea{width:100%;margin:8px 0}
         <button class="ghost" id="limpar">Limpar tudo</button>
       </div>
     </div>
-    <p class="dica">Exclua as que não interessam. As que ficarem na lista entram no relatório. A observação é opcional (ex.: "no papel consta 55590-000").</p>
+    <p class="dica">Exclua as que não interessam. As que ficarem na lista entram no relatório. Preencha o CEP que está no papel para o relatório mostrar o que foi corrigido.</p>
     <ul class="hist" id="hist-itens"></ul>
   </section>
 </main>
@@ -167,7 +171,7 @@ details textarea{width:100%;margin:8px 0}
   <h1>Relatório de conferência de CEP</h1>
   <p id="rel-info"></p>
   <table>
-    <thead><tr><th>#</th><th>CEP</th><th>Logradouro</th><th>Bairro</th><th>Cidade/UF</th><th>Observação</th></tr></thead>
+    <thead><tr><th>#</th><th>Situação</th><th>CEP no papel</th><th>CEP correto</th><th>Logradouro</th><th>Nº</th><th>Bairro</th><th>Cidade/UF</th><th>Observação</th></tr></thead>
     <tbody id="rel-corpo"></tbody>
   </table>
 </section>
@@ -300,26 +304,53 @@ $('f-end').addEventListener('submit', async e => {
 
 /* ---- histórico (localStorage) ---- */
 const KEY = 'buscacep:hist';
-function lerHist() { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } }
-function gravar(h) { try { localStorage.setItem(KEY, JSON.stringify(h)); } catch {} renderHist(); }
-function salvarHist(d) {
-  const h = lerHist();
-  const antigo = h.find(x => x.cep === d.cep);
-  const novo = { ...d, obs: antigo?.obs || '', quando: antigo?.quando || Date.now() };
-  gravar([novo, ...h.filter(x => x.cep !== d.cep)].slice(0, 1000));
+function migrar(h) { // versões antigas guardavam nº e CEP do papel dentro da observação
+  for (const d of h) {
+    if (!d.id) d.id = d.cep || 'nf' + (d.quando || Date.now());
+    if (d.papel !== undefined) continue;
+    let o = d.obs || '';
+    const mp = o.match(/no papel:\s*(\d{5}-?\d{3})/i), mn = o.match(/nº\s*(\d+)/i);
+    d.papel = mp ? fmtCep(mp[1].replace(/\D/g, '')) : '';
+    d.num = mn ? mn[1] : '';
+    if (mp || mn) o = o.replace(/nº\s*\d+/i, '').replace(/no papel:\s*[\d-]+/i, '').replace(/^[\s·]+|[\s·]+$/g, '');
+    d.obs = o;
+  }
+  return h;
+}
+function lerHist() { try { return migrar(JSON.parse(localStorage.getItem(KEY)) || []); } catch { return []; } }
+function guardar(h) { try { localStorage.setItem(KEY, JSON.stringify(h)); } catch {} }
+function gravar(h) { guardar(h); renderHist(); }
+function salvarHist(d, extra = {}) {
+  const h = lerHist(), id = d.cep || 'nf' + Date.now();
+  const antigo = h.find(x => x.id === id);
+  const preenchidos = Object.fromEntries(Object.entries(extra).filter(([, v]) => v));
+  const novo = { papel: '', num: '', obs: '', ...antigo, ...d, ...preenchidos, id, quando: antigo?.quando || Date.now() };
+  gravar([novo, ...h.filter(x => x.id !== id)].slice(0, 1000));
+}
+function situacao(d) {
+  if (!d.cep) return ['CEP não encontrado', 'nf'];
+  const p = (d.papel || '').replace(/\D/g, '');
+  if (!p) return ['Consultado', ''];
+  return p === d.cep.replace(/\D/g, '') ? ['Papel já estava correto', 'ok'] : ['Corrigido', 'cor'];
 }
 function renderHist() {
   const h = lerHist();
   $('hist').hidden = !h.length;
-  $('hist-titulo').textContent = h.length + (h.length === 1 ? ' busca salva' : ' buscas salvas');
-  $('hist-itens').innerHTML = h.map((d, i) =>
-    `<li data-i="${i}">
+  $('hist-titulo').textContent = h.length + (h.length === 1 ? ' endereço na lista' : ' endereços na lista');
+  $('hist-itens').innerHTML = h.map((d, i) => {
+    const [s, c] = situacao(d);
+    return `<li data-i="${i}">
       <div class="info">
-        <span class="abrir"><b>${esc(d.cep)}</b> · ${esc(d.logradouro || d.localidade)}${d.bairro ? ', ' + esc(d.bairro) : ''} – ${esc(d.localidade)}/${esc(d.uf)}</span>
-        <input class="obs" placeholder="Observação (opcional)" value="${esc(d.obs)}" aria-label="Observação para ${esc(d.cep)}">
+        <span class="abrir"><b>${d.cep ? esc(d.cep) : 'sem CEP'}</b> · ${esc(d.logradouro || d.localidade)}${d.bairro ? ', ' + esc(d.bairro) : ''} – ${esc(d.localidade)}/${esc(d.uf)} <span class="sit ${c}">${s}</span></span>
+        <div class="campos">
+          <input class="obs" data-f="papel" placeholder="CEP no papel" inputmode="numeric" maxlength="9" value="${esc(d.papel)}" aria-label="CEP escrito no papel">
+          <input class="obs" data-f="num" placeholder="Nº" inputmode="numeric" value="${esc(d.num)}" aria-label="Número">
+          <input class="obs" data-f="obs" placeholder="Observação" value="${esc(d.obs)}" aria-label="Observação">
+        </div>
       </div>
-      <button class="del" title="Excluir" aria-label="Excluir ${esc(d.cep)}">×</button>
-    </li>`).join('');
+      <button class="del" title="Excluir" aria-label="Excluir">×</button>
+    </li>`;
+  }).join('');
 }
 
 let removido = null;
@@ -332,7 +363,7 @@ $('hist-itens').addEventListener('click', e => {
     h.splice(i, 1);
     gravar(h);
     $('msg').className = 'msg';
-    $('msg').innerHTML = `CEP ${esc(removido.d.cep)} excluído.<button class="ghost" id="desfazer">Desfazer</button>`;
+    $('msg').innerHTML = `${esc(removido.d.cep || removido.d.logradouro)} excluído.<button class="ghost" id="desfazer">Desfazer</button>`;
     $('desfazer').onclick = () => {
       const h2 = lerHist();
       h2.splice(Math.min(removido.i, h2.length), 0, removido.d);
@@ -340,20 +371,24 @@ $('hist-itens').addEventListener('click', e => {
     };
     return;
   }
-  if (e.target.closest('.abrir')) {
+  if (e.target.closest('.abrir') && h[i].cep) {
     const d = h[i];
     aba('cep'); $('cep').value = d.cep; ultimo = d.cep.replace(/\D/g, ''); mostrar(d); msg('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 });
 $('hist-itens').addEventListener('input', e => {
-  if (!e.target.classList.contains('obs')) return;
-  const h = lerHist(), i = +e.target.closest('li').dataset.i;
-  h[i].obs = e.target.value;
-  try { localStorage.setItem(KEY, JSON.stringify(h)); } catch {}
+  const f = e.target.dataset.f;
+  if (!f) return;
+  if (f === 'papel') e.target.value = fmtCep(e.target.value.replace(/\D/g, '').slice(0, 8));
+  const li = e.target.closest('li'), h = lerHist(), d = h[+li.dataset.i];
+  d[f] = e.target.value;
+  guardar(h);
+  const [s, c] = situacao(d), tag = li.querySelector('.sit');
+  tag.textContent = s; tag.className = 'sit ' + c;
 });
 $('limpar').onclick = () => {
-  if (!confirm('Excluir todas as buscas salvas? Isso não pode ser desfeito.')) return;
+  if (!confirm('Excluir todos os endereços da lista? Isso não pode ser desfeito.')) return;
   try { localStorage.removeItem(KEY); } catch {}
   renderHist(); msg('Lista limpa.');
 };
@@ -469,7 +504,7 @@ function identificar() {
   $('cam-num').value = r?.num || '';
   if (c) { $('cam-cidade').value = c.cidade; $('cam-uf').value = c.uf; }
   $('cam-papel').hidden = !cp;
-  $('cam-papel').textContent = cp ? 'CEP escrito no papel: ' + cp + ' (vai para a observação do relatório)' : '';
+  $('cam-papel').textContent = cp ? 'CEP escrito no papel: ' + cp + ' (vai para a coluna "CEP no papel" do relatório)' : '';
   $('cam-papel').dataset.cep = cp;
   if (!r) { msg('Não identifiquei o nome da rua. Digite no campo "Rua" e toque em Buscar.', 'err'); $('cam-rua').focus(); return; }
   if ($('cam-cidade').value.trim().length < 3) { msg('Informe a cidade e toque em Buscar.', 'err'); $('cam-cidade').focus(); return; }
@@ -478,6 +513,42 @@ function identificar() {
 $('reler').onclick = identificar;
 
 const semTipo = s => { const m = (' ' + s).match(RE_TIPO); return (m ? m[2] : s).trim(); };
+
+// abreviações comuns em nomes de rua (as ambíguas só valem com ponto)
+const ABREV = { gov: 'Governador', pres: 'Presidente', dr: 'Doutor', dra: 'Doutora', cel: 'Coronel', prof: 'Professor', profa: 'Professora',
+  gal: 'General', gen: 'General', cap: 'Capitão', ten: 'Tenente', sgt: 'Sargento', eng: 'Engenheiro', dep: 'Deputado', sen: 'Senador',
+  alm: 'Almirante', cmte: 'Comandante', maj: 'Major', brig: 'Brigadeiro', desemb: 'Desembargador', arceb: 'Arcebispo', comend: 'Comendador' };
+const ABREV_PONTO = { sta: 'Santa', sto: 'Santo', mal: 'Marechal', pe: 'Padre', fr: 'Frei', ver: 'Vereador', min: 'Ministro', des: 'Desembargador', d: 'Dom', s: 'São', sra: 'Senhora', sr: 'Senhor' };
+function expandir(nome) {
+  return nome.replace(/\bN\.?\s*S(?:r)?a\.?(?=\s|$)/gi, 'Nossa Senhora')
+    .split(/\s+/).map(w => {
+      const k = w.toLowerCase().replace(/\.$/, '');
+      if (ABREV[k]) return ABREV[k];
+      if (w.endsWith('.') && ABREV_PONTO[k]) return ABREV_PONTO[k];
+      return w;
+    }).join(' ');
+}
+
+const PARADAS = new Set('da de do das dos e a o'.split(' '));
+const palavras = s => norm(s).split(' ').filter(w => w && !PARADAS.has(w));
+function lev(a, b) {
+  const v = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let ant = v[0]; v[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const t = v[j];
+      v[j] = Math.min(v[j] + 1, v[j - 1] + 1, ant + (a[i - 1] === b[j - 1] ? 0 : 1));
+      ant = t;
+    }
+  }
+  return v[b.length];
+}
+function parecido(lido, oficial) { // 0 a 1: quanto o nome lido se parece com o do ViaCEP
+  const a = palavras(lido), b = palavras(oficial);
+  if (!a.length || !b.length) return 0;
+  const lado = (p, q) => p.reduce((s, w) => s + Math.max(...q.map(x => 1 - lev(w, x) / Math.max(w.length, x.length))), 0) / p.length;
+  return (lado(a, b) + lado(b, a)) / 2; // penaliza palavras sobrando dos dois lados
+}
 
 function naFaixa(comp, n) {
   const c = norm(comp);
@@ -494,42 +565,54 @@ function naFaixa(comp, n) {
 
 let camLista = [];
 async function buscarCam() {
-  const uf = $('cam-uf').value, cidade = $('cam-cidade').value.trim(), nome = semTipo($('cam-rua').value);
+  const uf = $('cam-uf').value, cidade = $('cam-cidade').value.trim();
+  const alvo = expandir(semTipo($('cam-rua').value.trim()));
   const n = parseInt($('cam-num').value, 10) || 0;
-  if (nome.length < 3 || cidade.length < 3) return msg('Rua e cidade precisam de pelo menos 3 letras.', 'err');
+  if (alvo.length < 3 || cidade.length < 3) return msg('Rua e cidade precisam de pelo menos 3 letras.', 'err');
   try { localStorage.setItem(LOCAL, JSON.stringify({ uf, cidade })); } catch {}
   const tentar = async termo => {
     const r = await chamar(API + uf + '/' + encodeURIComponent(cidade) + '/' + encodeURIComponent(termo) + '/json/', $('b-cam'));
     return Array.isArray(r) ? r : [];
   };
+  // 1º o nome inteiro; se a leitura tiver erro, cada palavra forte do nome, da maior para a menor
+  const termos = [alvo, ...alvo.replace(/\./g, '').split(/\s+/).filter(w => palavras(w).length && norm(w).length >= 4)
+    .sort((a, b) => b.length - a.length)].filter((t, i, a) => a.indexOf(t) === i).slice(0, 5);
   try {
-    let lista = await tentar(nome), aviso = '';
-    if (!lista.length) { // leitura imperfeita: tenta só a palavra mais longa do nome
-      const longa = nome.split(/\s+/).filter(w => norm(w).length >= 4).sort((a, b) => b.length - a.length)[0];
-      if (longa && longa !== nome) { lista = await tentar(longa); aviso = ' (busca aproximada por "' + longa + '")'; }
+    let lista = [], usado = '';
+    for (const t of termos) { lista = await tentar(t); if (lista.length) { usado = t; break; } }
+    if (!lista.length) {
+      camLista = [];
+      $('cam-lista').innerHTML = `<li><span>Nenhum CEP encontrado para "${esc(alvo)}" em ${esc(cidade)}/${esc(uf)}. Confira a grafia ou registre assim mesmo.</span><button type="button" class="ghost" data-nf="1">Registrar como não encontrado</button></li>`;
+      return msg('Nenhum CEP encontrado.', 'err');
     }
-    if (!lista.length) { $('cam-lista').innerHTML = ''; return msg('Nenhum CEP encontrado para essa rua em ' + cidade + '/' + uf + '. Confira a grafia da rua e da cidade.', 'err'); }
-    camLista = lista.map(d => ({ ...d, prov: n && naFaixa(d.complemento, n) && d.complemento }))
-      .sort((a, b) => (b.prov ? 1 : 0) - (a.prov ? 1 : 0));
-    $('cam-lista').innerHTML = camLista.map((d, i) =>
-      `<li class="${d.prov ? 'prov' : ''}"><span><b>${esc(d.cep)}</b> · ${esc(d.logradouro)}${d.complemento ? ' (' + esc(d.complemento) + ')' : ''} – ${esc(d.bairro)}, ${esc(d.localidade)}/${esc(d.uf)}${d.prov ? '<span class="tag">nº ' + n + ' fica nesta faixa</span>' : ''}</span><button type="button" data-i="${i}">Usar este</button></li>`
-    ).join('');
-    msg(lista.length + (lista.length === 1 ? ' CEP encontrado' : ' CEPs encontrados') + aviso + '. Toque em "Usar este" no correto.', 'ok');
+    camLista = lista.map(d => ({ ...d, nota: parecido(alvo, semTipo(d.logradouro)) }));
+    const melhor = Math.max(...camLista.map(d => d.nota));
+    camLista.forEach(d => { d.prov = n && d.nota >= melhor - 0.05 && d.complemento && naFaixa(d.complemento, n); });
+    camLista.sort((a, b) => (Math.round(b.nota * 20) - Math.round(a.nota * 20)) || ((b.prov ? 1 : 0) - (a.prov ? 1 : 0)));
+    const bons = camLista.filter(d => d.nota >= Math.min(0.6, melhor - 0.1));
+    const outros = camLista.length - bons.length;
+    camLista = [...bons, ...camLista.slice(bons.length)];
+    const item = (d, i) => `<li class="${d.prov ? 'prov' : ''}"${i >= bons.length ? ' data-outro hidden' : ''}><span><b>${esc(d.cep)}</b> · ${esc(d.logradouro)}${d.complemento ? ' (' + esc(d.complemento) + ')' : ''} – ${esc(d.bairro)}, ${esc(d.localidade)}/${esc(d.uf)}${d.prov ? '<span class="tag">nº ' + n + ' fica nesta faixa</span>' : ''}</span><button type="button" data-i="${i}">Usar este</button></li>`;
+    $('cam-lista').innerHTML = camLista.map(item).join('') +
+      (outros ? `<li><button type="button" class="ghost" id="ver-outros">Mostrar outras ${outros} ruas com nome diferente</button></li>` : '');
+    const aprox = usado !== alvo ? ` (busca aproximada por "${usado}")` : '';
+    msg(bons.length + (bons.length === 1 ? ' CEP encontrado' : ' CEPs encontrados') + aprox + '. Toque em "Usar este" no correto.', 'ok');
   } catch (e) { msg(e.message, 'err'); }
 }
 $('f-camb').addEventListener('submit', e => { e.preventDefault(); buscarCam(); });
 
 $('cam-lista').onclick = e => {
+  if (e.target.id === 'ver-outros') { $('cam-lista').querySelectorAll('[data-outro]').forEach(li => li.hidden = false); e.target.closest('li').remove(); return; }
+  const papel = $('cam-papel').dataset.cep || '', num = $('cam-num').value.trim();
+  if (e.target.closest('button[data-nf]')) {
+    salvarHist({ cep: '', logradouro: expandir($('cam-rua').value.trim()), complemento: '', bairro: '', localidade: $('cam-cidade').value.trim(), uf: $('cam-uf').value }, { papel, num });
+    $('cam-lista').innerHTML = '';
+    return msg('Registrado como "CEP não encontrado" na lista do relatório.', 'ok');
+  }
   const b = e.target.closest('button[data-i]');
   if (!b) return;
-  const { prov, ...d } = camLista[+b.dataset.i];
-  salvarHist(d);
-  const papel = $('cam-papel').dataset.cep, num = $('cam-num').value.trim();
-  const h = lerHist(), item = h.find(x => x.cep === d.cep);
-  if (item && !item.obs) {
-    item.obs = [num && 'nº ' + num, papel && 'no papel: ' + papel].filter(Boolean).join(' · ');
-    gravar(h);
-  }
+  const { prov, nota, ...d } = camLista[+b.dataset.i];
+  salvarHist(d, { papel, num });
   mostrar(d);
   msg('CEP ' + d.cep + ' salvo na lista do relatório.', 'ok');
   $('res').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -538,17 +621,25 @@ $('cam-lista').onclick = e => {
 /* ---- relatório ---- */
 const hoje = () => new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
 const linhas = () => lerHist().slice().reverse(); // ordem em que foram buscados
+function resumo(l) {
+  const c = {}; l.forEach(d => { const s = situacao(d)[0]; c[s] = (c[s] || 0) + 1; });
+  return Object.entries(c).map(([s, n]) => n + ' ' + s.toLowerCase()).join(' · ');
+}
 
 $('xlsx').onclick = () => {
-  const dados = linhas().map((d, n) => ({
-    '#': n + 1, 'CEP': d.cep, 'Logradouro': d.logradouro, 'Complemento': d.complemento,
-    'Bairro': d.bairro, 'Cidade': d.localidade, 'UF': d.uf, 'Observação': d.obs || '',
+  const l = linhas();
+  if (!l.length) return msg('A lista está vazia.', 'err');
+  const dados = l.map((d, n) => ({
+    '#': n + 1, 'Situação': situacao(d)[0], 'CEP no papel': d.papel || '', 'CEP correto': d.cep || '',
+    'Logradouro': d.logradouro, 'Nº': d.num || '', 'Complemento': d.complemento, 'Bairro': d.bairro,
+    'Cidade': d.localidade, 'UF': d.uf, 'Observação': d.obs || '',
     'Consultado em': d.quando ? new Date(d.quando).toLocaleString('pt-BR') : ''
   }));
   const nome = 'relatorio-cep-' + new Date().toLocaleDateString('pt-BR').split('/').reverse().join('-');
   if (window.XLSX) {
     const ws = XLSX.utils.json_to_sheet(dados);
-    ws['!cols'] = [4, 11, 38, 18, 24, 22, 5, 36, 18].map(w => ({ wch: w }));
+    ws['!cols'] = [4, 22, 13, 13, 38, 7, 22, 22, 20, 5, 34, 18].map(w => ({ wch: w }));
+    ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: dados.length, c: 11 } }) };
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Conferência');
     XLSX.writeFile(wb, nome + '.xlsx');
@@ -565,9 +656,10 @@ $('xlsx').onclick = () => {
 
 $('pdf').onclick = () => {
   const l = linhas();
-  $('rel-info').textContent = l.length + ' endereço(s) · gerado em ' + hoje();
+  if (!l.length) return msg('A lista está vazia.', 'err');
+  $('rel-info').textContent = l.length + ' endereço(s): ' + resumo(l) + ' · gerado em ' + hoje();
   $('rel-corpo').innerHTML = l.map((d, n) =>
-    `<tr><td>${n + 1}</td><td>${esc(d.cep)}</td><td>${esc(d.logradouro)}${d.complemento ? ' (' + esc(d.complemento) + ')' : ''}</td><td>${esc(d.bairro)}</td><td>${esc(d.localidade)}/${esc(d.uf)}</td><td>${esc(d.obs)}</td></tr>`
+    `<tr><td>${n + 1}</td><td>${situacao(d)[0]}</td><td>${esc(d.papel)}</td><td><b>${esc(d.cep) || '—'}</b></td><td>${esc(d.logradouro)}${d.complemento ? ' (' + esc(d.complemento) + ')' : ''}</td><td>${esc(d.num)}</td><td>${esc(d.bairro)}</td><td>${esc(d.localidade)}/${esc(d.uf)}</td><td>${esc(d.obs)}</td></tr>`
   ).join('');
   window.print(); // escolha "Salvar como PDF" no destino
 };
