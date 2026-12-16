@@ -46,9 +46,10 @@ li b{font-variant-numeric:tabular-nums}
 #previa{max-width:100%;max-height:320px;object-fit:contain;border-radius:8px;border:1px solid var(--line);justify-self:start}
 textarea{font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);resize:vertical}
 .barra{height:8px;background:var(--line);border-radius:4px;overflow:hidden}.barra span{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
-.chips{display:flex;gap:8px;flex-wrap:wrap}.chips button{font-size:18px;font-variant-numeric:tabular-nums}
-.conf{margin:0;padding:12px 14px;border-radius:8px;font-weight:600}
-.conf.ok{background:light-dark(#dff0e5,#16301f);color:var(--ok)}.conf.err{background:light-dark(#f8e0db,#3a1a14);color:var(--accent)}
+details summary{cursor:pointer;color:var(--muted);font-size:14px;min-height:32px}
+details textarea{width:100%;margin:8px 0}
+#cam-lista li.prov{background:light-dark(#dff0e5,#16301f);border-radius:8px;padding-inline:10px}
+.tag{display:inline-block;font-size:13px;font-weight:700;color:var(--ok);margin-left:6px}
 .dica{color:var(--muted);font-size:14px;margin:0 0 8px}
 .hist li{cursor:default;flex-wrap:nowrap}
 .hist .info{flex:1;cursor:pointer;display:grid;gap:6px}
@@ -85,7 +86,7 @@ textarea{font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--li
     </div>
 
     <div id="f-cam" hidden>
-      <p class="dica">Fotografe o endereço no papel, bem de perto, com boa luz e o papel reto. O sistema acha o CEP, busca no ViaCEP e compara o nome da rua. Funciona melhor com texto impresso do que manuscrito.</p>
+      <p class="dica">Fotografe o endereço no papel, bem de perto, com boa luz e o papel reto. O sistema lê o nome da rua e a cidade e busca o CEP correto no ViaCEP. Confira os campos antes de buscar: texto manuscrito costuma sair com erros.</p>
       <div class="acoes">
         <label class="btn">Tirar foto<input type="file" id="foto" accept="image/*" capture="environment" hidden></label>
         <label class="btn ghost2">Escolher da galeria<input type="file" id="galeria" accept="image/*" hidden></label>
@@ -93,12 +94,22 @@ textarea{font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--li
       <div id="cam-res" hidden>
         <img id="previa" alt="Foto enviada">
         <div class="barra" id="barra"><span></span></div>
-        <label>Texto lido (pode corrigir e clicar em "Ler CEPs de novo")
-          <textarea id="ocr" rows="5"></textarea>
-        </label>
-        <div class="acoes"><button type="button" class="ghost" id="reler">Ler CEPs de novo</button></div>
-        <div id="ceps" class="chips"></div>
-        <p id="conf" class="conf" hidden></p>
+        <details>
+          <summary>Texto lido da foto</summary>
+          <textarea id="ocr" rows="5" aria-label="Texto lido da foto"></textarea>
+          <button type="button" class="ghost" id="reler">Identificar rua de novo</button>
+        </details>
+        <form id="f-camb" autocomplete="off">
+          <div class="row">
+            <label>Rua identificada <input id="cam-rua" required minlength="3"></label>
+            <label>Número <input id="cam-num" inputmode="numeric"></label>
+            <label>Cidade <input id="cam-cidade" required minlength="3"></label>
+            <label>UF <select id="cam-uf"></select></label>
+          </div>
+          <p class="dica" id="cam-papel" hidden></p>
+          <button type="submit" id="b-cam">Buscar CEP correto</button>
+        </form>
+        <ul id="cam-lista"></ul>
       </div>
     </div>
 
@@ -387,8 +398,8 @@ function barra(p) { $('barra').firstElementChild.style.width = Math.round(p * 10
 
 async function lerFoto(arquivo) {
   if (!arquivo) return;
-  $('cam-res').hidden = false; $('conf').hidden = true;
-  $('ceps').innerHTML = ''; $('ocr').value = '';
+  $('cam-res').hidden = false;
+  $('cam-lista').innerHTML = ''; $('ocr').value = '';
   $('previa').src = URL.createObjectURL(arquivo);
   barra(0); $('barra').hidden = false;
   try {
@@ -401,70 +412,128 @@ async function lerFoto(arquivo) {
     });
     barra(1);
     $('ocr').value = r.data.text.trim();
-    acharCeps();
+    identificar();
   } catch (e) { msg(e.message || 'Falha ao ler a foto.', 'err'); }
   finally { setTimeout(() => { $('barra').hidden = true; }, 400); }
 }
 $('foto').onchange = e => { lerFoto(e.target.files[0]); e.target.value = ''; };
 $('galeria').onchange = e => { lerFoto(e.target.files[0]); e.target.value = ''; };
 
-function extrairCeps(t) {
-  // corrige trocas comuns do OCR (O→0, l/I/|→1) só para achar números
-  const s = t.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1');
-  const re = /(?<!\d)(\d{2})[.\s]?(\d{3})\s?[-–—.\s]?\s?(\d{3})(?!\d)/g;
-  const achados = [];
-  for (const m of s.matchAll(re)) {
-    const c = m[1] + m[2] + m[3];
-    if (!achados.includes(c)) achados.push(c);
-  }
-  return achados;
-}
-
-function acharCeps() {
-  const ceps = extrairCeps($('ocr').value);
-  $('conf').hidden = true;
-  if (!ceps.length) {
-    $('ceps').innerHTML = '';
-    return msg('Nenhum CEP encontrado na foto. Corrija o texto acima ou tire outra foto mais de perto.', 'err');
-  }
-  $('ceps').innerHTML = ceps.map(c => `<button type="button" class="ghost" data-c="${c}">${fmtCep(c)}</button>`).join('');
-  if (ceps.length === 1) conferir(ceps[0]);
-  else msg(ceps.length + ' CEPs encontrados. Toque em um para conferir.');
-}
-$('reler').onclick = acharCeps;
-$('ceps').onclick = e => { const b = e.target.closest('button[data-c]'); if (b) conferir(b.dataset.c); };
+$('cam-uf').innerHTML = UFS.map(u => `<option>${u}</option>`).join('');
+const LOCAL = 'buscacep:local';
+function lembrar() { try { return JSON.parse(localStorage.getItem(LOCAL)) || {}; } catch { return {}; } }
+{ const l = lembrar(); $('cam-uf').value = l.uf || 'PE'; $('cam-cidade').value = l.cidade || ''; }
 
 const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-const IGNORAR = new Set('rua r av avenida travessa tv trav estrada est rodovia rod praca pca alameda al vila loteamento lot conjunto cj beco largo sitio quadra da de do das dos e a o'.split(' '));
+const TIPOS = { rua: 'Rua', r: 'Rua', avenida: 'Avenida', av: 'Avenida', travessa: 'Travessa', trav: 'Travessa', tv: 'Travessa',
+  estrada: 'Estrada', estr: 'Estrada', rodovia: 'Rodovia', rod: 'Rodovia', 'praça': 'Praça', praca: 'Praça', 'pça': 'Praça',
+  alameda: 'Alameda', al: 'Alameda', loteamento: 'Loteamento', lot: 'Loteamento', vila: 'Vila', conjunto: 'Conjunto', cj: 'Conjunto',
+  beco: 'Beco', largo: 'Largo', 'sítio': 'Sítio', sitio: 'Sítio', ladeira: 'Ladeira', via: 'Via' };
+const RE_TIPO = new RegExp('(?:^|[\\s,;:])(' + Object.keys(TIPOS).sort((a, b) => b.length - a.length).join('|') + ')\\.?\\s+(.+)', 'i');
 
-function comparar(d, texto) {
-  const t = ' ' + norm(texto) + ' ';
-  const palavras = norm(d.logradouro).split(' ').filter(w => w && !IGNORAR.has(w));
-  if (!palavras.length) return { ok: null, txt: 'Esse é um CEP geral da cidade (sem rua). Confira o endereço manualmente.' };
-  const achou = palavras.filter(w => t.includes(' ' + w + ' ') || (w.length > 4 && t.includes(' ' + w.slice(0, w.length - 1))));
-  const cidade = norm(d.localidade), temCidade = t.includes(' ' + cidade + ' ');
-  const ok = achou.length / palavras.length >= 0.6;
-  return {
-    ok,
-    txt: ok
-      ? `Confere: o CEP ${d.cep} é da ${d.logradouro}, e esse nome aparece no papel.${temCidade ? '' : ' (A cidade ' + d.localidade + ' não foi encontrada no texto; vale conferir.)'}`
-      : `Não confere: o CEP ${d.cep} é da ${d.logradouro} (${d.bairro}, ${d.localidade}/${d.uf}), mas esse nome não aparece no papel.`
-  };
+function cepDoPapel(t) { // só para registrar no relatório, não é usado na busca
+  const s = t.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1');
+  const m = s.match(/(?<!\d)(\d{2})[.\s]?(\d{3})\s?[-–—.\s]?\s?(\d{3})(?!\d)/);
+  return m ? m[1] + m[2] + '-' + m[3] : '';
 }
 
-async function conferir(cep) {
-  ultimo = '';
-  const d = await buscarCep(cep);
-  if (!d) return;
-  const r = comparar(d, $('ocr').value);
-  $('conf').hidden = false;
-  $('conf').className = 'conf ' + (r.ok === false ? 'err' : r.ok ? 'ok' : '');
-  $('conf').textContent = r.txt;
-  if (r.ok === false) { // anota no relatório se ainda não tiver observação
-    const h = lerHist(), item = h.find(x => x.cep === d.cep);
-    if (item && !item.obs) { item.obs = 'Rua no papel não confere com o CEP'; gravar(h); }
+function lerRua(t) {
+  for (const linha of t.split('\n')) {
+    const m = linha.match(RE_TIPO);
+    if (!m) continue;
+    let [nome, ...resto] = m[2].split(/\s*(?:,|;|\s-\s|\bn(?:[º°]|o\.?|\.)\s*(?=\d)|\bnúmero\b)\s*/i);
+    nome = nome.replace(/\bcep\b.*$/i, '').trim();
+    let num = '';
+    const fim = nome.match(/\s(\d{1,5})[a-z]?$/i);
+    if (fim) { num = fim[1]; nome = nome.slice(0, fim.index).trim(); }
+    if (!num) num = (resto.join(' ').match(/\d{1,5}/) || [''])[0];
+    if (norm(nome).length >= 3) return { tipo: TIPOS[m[1].toLowerCase()] || '', nome, num };
   }
+  return null;
 }
+
+function lerCidade(t) {
+  const re = new RegExp('([A-Za-zÀ-ú][A-Za-zÀ-ú\\s\']{2,}?)\\s*[-/–]\\s*(' + UFS.join('|') + ')\\b', 'g');
+  let achado = null;
+  for (const m of t.matchAll(re)) achado = m;
+  if (!achado) return null;
+  const cidade = achado[1].replace(/\b(cep|cidade|município|municipio|bairro)\b.*?/gi, '').trim();
+  return cidade.length >= 3 ? { cidade, uf: achado[2].toUpperCase() } : null;
+}
+
+function identificar() {
+  const t = $('ocr').value;
+  $('cam-lista').innerHTML = '';
+  const r = lerRua(t), c = lerCidade(t), cp = cepDoPapel(t);
+  $('cam-rua').value = r ? (r.tipo + ' ' + r.nome).trim() : '';
+  $('cam-num').value = r?.num || '';
+  if (c) { $('cam-cidade').value = c.cidade; $('cam-uf').value = c.uf; }
+  $('cam-papel').hidden = !cp;
+  $('cam-papel').textContent = cp ? 'CEP escrito no papel: ' + cp + ' (vai para a observação do relatório)' : '';
+  $('cam-papel').dataset.cep = cp;
+  if (!r) { msg('Não identifiquei o nome da rua. Digite no campo "Rua" e toque em Buscar.', 'err'); $('cam-rua').focus(); return; }
+  if ($('cam-cidade').value.trim().length < 3) { msg('Informe a cidade e toque em Buscar.', 'err'); $('cam-cidade').focus(); return; }
+  buscarCam();
+}
+$('reler').onclick = identificar;
+
+const semTipo = s => { const m = (' ' + s).match(RE_TIPO); return (m ? m[2] : s).trim(); };
+
+function naFaixa(comp, n) {
+  const c = norm(comp);
+  if (!c || !n) return true;
+  if (/\bimpar\b/.test(c) && n % 2 === 0) return false;
+  if (/\bpar\b/.test(c) && n % 2 === 1) return false;
+  const nums = (c.match(/\d+/g) || []).map(Number);
+  if (!nums.length) return true;
+  if (c.includes('ate')) return n <= Math.max(...nums);
+  if (c.includes('ao fim')) return n >= Math.min(...nums);
+  if (/^de /.test(c) && nums.length >= 2) return n >= Math.min(...nums) && n <= Math.max(...nums);
+  return nums.includes(n);
+}
+
+let camLista = [];
+async function buscarCam() {
+  const uf = $('cam-uf').value, cidade = $('cam-cidade').value.trim(), nome = semTipo($('cam-rua').value);
+  const n = parseInt($('cam-num').value, 10) || 0;
+  if (nome.length < 3 || cidade.length < 3) return msg('Rua e cidade precisam de pelo menos 3 letras.', 'err');
+  try { localStorage.setItem(LOCAL, JSON.stringify({ uf, cidade })); } catch {}
+  const tentar = async termo => {
+    const r = await chamar(API + uf + '/' + encodeURIComponent(cidade) + '/' + encodeURIComponent(termo) + '/json/', $('b-cam'));
+    return Array.isArray(r) ? r : [];
+  };
+  try {
+    let lista = await tentar(nome), aviso = '';
+    if (!lista.length) { // leitura imperfeita: tenta só a palavra mais longa do nome
+      const longa = nome.split(/\s+/).filter(w => norm(w).length >= 4).sort((a, b) => b.length - a.length)[0];
+      if (longa && longa !== nome) { lista = await tentar(longa); aviso = ' (busca aproximada por "' + longa + '")'; }
+    }
+    if (!lista.length) { $('cam-lista').innerHTML = ''; return msg('Nenhum CEP encontrado para essa rua em ' + cidade + '/' + uf + '. Confira a grafia da rua e da cidade.', 'err'); }
+    camLista = lista.map(d => ({ ...d, prov: n && naFaixa(d.complemento, n) && d.complemento }))
+      .sort((a, b) => (b.prov ? 1 : 0) - (a.prov ? 1 : 0));
+    $('cam-lista').innerHTML = camLista.map((d, i) =>
+      `<li class="${d.prov ? 'prov' : ''}"><span><b>${esc(d.cep)}</b> · ${esc(d.logradouro)}${d.complemento ? ' (' + esc(d.complemento) + ')' : ''} – ${esc(d.bairro)}, ${esc(d.localidade)}/${esc(d.uf)}${d.prov ? '<span class="tag">nº ' + n + ' fica nesta faixa</span>' : ''}</span><button type="button" data-i="${i}">Usar este</button></li>`
+    ).join('');
+    msg(lista.length + (lista.length === 1 ? ' CEP encontrado' : ' CEPs encontrados') + aviso + '. Toque em "Usar este" no correto.', 'ok');
+  } catch (e) { msg(e.message, 'err'); }
+}
+$('f-camb').addEventListener('submit', e => { e.preventDefault(); buscarCam(); });
+
+$('cam-lista').onclick = e => {
+  const b = e.target.closest('button[data-i]');
+  if (!b) return;
+  const { prov, ...d } = camLista[+b.dataset.i];
+  salvarHist(d);
+  const papel = $('cam-papel').dataset.cep, num = $('cam-num').value.trim();
+  const h = lerHist(), item = h.find(x => x.cep === d.cep);
+  if (item && !item.obs) {
+    item.obs = [num && 'nº ' + num, papel && 'no papel: ' + papel].filter(Boolean).join(' · ');
+    gravar(h);
+  }
+  mostrar(d);
+  msg('CEP ' + d.cep + ' salvo na lista do relatório.', 'ok');
+  $('res').scrollIntoView({ behavior: 'smooth', block: 'start' });
+};
 
 /* ---- relatório ---- */
 const hoje = () => new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
