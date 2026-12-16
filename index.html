@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Busca de CEP</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#e7e4df,#171513);--panel:light-dark(#fff,#221f1c);--ink:light-dark(#141210,#f2efea);
+  --muted:light-dark(#5d5750,#a9a29a);--line:light-dark(#d4cfc8,#3a3531);--accent:#c8371e;--ok:light-dark(#1d6b3a,#5fc48a)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+h1{font-size:clamp(32px,6vw,48px);line-height:1.05;margin:0 0 8px}
+h2{font-size:20px;margin:0 0 12px}
+main{max-width:980px;margin:0 auto;padding:32px 16px 48px}
+.sub{color:var(--muted);margin:0 0 24px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:20px;margin-bottom:20px}
+.tabs{display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap}
+.tabs button{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.tabs button[aria-selected=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+form{display:grid;gap:12px}
+.row{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr))}
+label{display:grid;gap:4px;font-size:14px;color:var(--muted)}
+input,select{font:inherit;font-size:16px;padding:10px 12px;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+input:focus,select:focus,button:focus-visible{outline:3px solid var(--accent);outline-offset:1px}
+#cep{font-size:28px;font-weight:700;letter-spacing:.04em}
+button{font:inherit;font-weight:600;min-height:44px;padding:10px 18px;border:0;border-radius:8px;background:var(--accent);color:#fff;cursor:pointer}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line);padding:6px 12px;min-height:36px;font-size:14px}
+button:disabled{opacity:.6;cursor:wait}
+.msg{min-height:24px;font-size:15px}.msg.err{color:var(--accent)}.msg.ok{color:var(--ok)}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
+dt{color:var(--muted);font-size:14px}dd{margin:0;font-weight:600}
+.big{font-size:22px;font-weight:700;margin:0 0 12px}
+ul{list-style:none;margin:0;padding:0}
+li{padding:12px 0;border-top:1px solid var(--line);display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap}
+li b{font-variant-numeric:tabular-nums}
+.hist li{cursor:pointer}
+.head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Busca de CEP</h1>
+  <p class="sub">Consulte endereços pelo CEP ou descubra o CEP a partir do endereço. Dados do <a href="https://viacep.com.br" target="_blank" rel="noopener">ViaCEP</a>.</p>
+
+  <section class="panel">
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tab-cep" aria-selected="true">Buscar por CEP</button>
+      <button role="tab" id="tab-end" aria-selected="false">Buscar por endereço</button>
+    </div>
+
+    <form id="f-cep" autocomplete="off">
+      <label>CEP
+        <input id="cep" inputmode="numeric" placeholder="00000-000" maxlength="9" autofocus>
+      </label>
+      <button type="submit" id="b-cep">Buscar</button>
+    </form>
+
+    <form id="f-end" hidden autocomplete="off">
+      <div class="row">
+        <label>UF
+          <select id="uf" required></select>
+        </label>
+        <label>Cidade
+          <input id="cidade" placeholder="Ex.: Ipojuca" required minlength="3">
+        </label>
+        <label>Rua / logradouro
+          <input id="rua" placeholder="Ex.: Rua do Comércio" required minlength="3">
+        </label>
+      </div>
+      <button type="submit" id="b-end">Buscar CEPs</button>
+    </form>
+
+    <p class="msg" id="msg" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="panel" id="res" hidden>
+    <div class="head"><h2>Resultado</h2><button class="ghost" id="copiar">Copiar endereço</button></div>
+    <p class="big" id="res-titulo"></p>
+    <dl id="res-dados"></dl>
+  </section>
+
+  <section class="panel" id="lista" hidden>
+    <h2 id="lista-titulo"></h2>
+    <ul id="lista-itens"></ul>
+  </section>
+
+  <section class="panel" id="hist" hidden>
+    <div class="head"><h2>Buscas recentes</h2><button class="ghost" id="limpar">Limpar</button></div>
+    <ul class="hist" id="hist-itens"></ul>
+  </section>
+</main>
+
+<script>
+{
+const API = 'https://viacep.com.br/ws/';
+const UFS = 'AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split(' ');
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtCep = d => d.length > 5 ? d.slice(0,5) + '-' + d.slice(5,8) : d;
+let atual = null;
+
+$('uf').innerHTML = UFS.map(u => `<option${u === 'PE' ? ' selected' : ''}>${u}</option>`).join('');
+
+/* ---- abas ---- */
+function aba(qual) {
+  const cep = qual === 'cep';
+  $('tab-cep').setAttribute('aria-selected', cep);
+  $('tab-end').setAttribute('aria-selected', !cep);
+  $('f-cep').hidden = !cep;
+  $('f-end').hidden = cep;
+  msg('');
+  (cep ? $('cep') : $('cidade')).focus();
+}
+$('tab-cep').onclick = () => aba('cep');
+$('tab-end').onclick = () => aba('end');
+
+/* ---- utilitários ---- */
+function msg(t, tipo) { $('msg').textContent = t; $('msg').className = 'msg ' + (tipo || ''); }
+
+async function chamar(url, botao) {
+  botao.disabled = true;
+  msg('Buscando…');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10000);
+  try {
+    const r = await fetch(url, { signal: ctrl.signal });
+    if (r.status === 400) throw new Error('Formato inválido.');
+    if (!r.ok) throw new Error('O ViaCEP respondeu com erro (' + r.status + ').');
+    return await r.json();
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error('O ViaCEP demorou demais para responder. Tente de novo.');
+    if (e instanceof TypeError) throw new Error('Sem conexão com o ViaCEP. Verifique sua internet.');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    botao.disabled = false;
+  }
+}
+
+/* ---- busca por CEP ---- */
+$('cep').addEventListener('input', e => {
+  const d = e.target.value.replace(/\D/g, '').slice(0, 8);
+  e.target.value = fmtCep(d);
+  if (d.length === 8) buscarCep(d);
+});
+
+$('f-cep').addEventListener('submit', e => {
+  e.preventDefault();
+  buscarCep($('cep').value.replace(/\D/g, ''));
+});
+
+let ultimo = '';
+async function buscarCep(cep) {
+  if (cep.length !== 8) return msg('O CEP precisa ter 8 dígitos.', 'err');
+  if (cep === ultimo && !$('res').hidden) return;
+  ultimo = cep;
+  $('lista').hidden = true;
+  try {
+    const d = await chamar(API + cep + '/json/', $('b-cep'));
+    if (d.erro) { $('res').hidden = true; ultimo = ''; return msg('CEP ' + fmtCep(cep) + ' não encontrado.', 'err'); }
+    mostrar(d);
+    salvarHist(d);
+    msg('Endereço encontrado.', 'ok');
+  } catch (err) { ultimo = ''; msg(err.message, 'err'); }
+}
+
+function mostrar(d) {
+  atual = d;
+  $('res').hidden = false;
+  $('res-titulo').textContent = [d.logradouro, d.bairro].filter(Boolean).join(', ') || d.localidade + ' (CEP geral do município)';
+  const campos = [
+    ['CEP', d.cep], ['Logradouro', d.logradouro], ['Complemento', d.complemento],
+    ['Bairro', d.bairro], ['Cidade', d.localidade], ['Estado', (d.estado ? d.estado + ' – ' : '') + d.uf],
+    ['Região', d.regiao], ['DDD', d.ddd], ['IBGE', d.ibge]
+  ].filter(([, v]) => v);
+  $('res-dados').innerHTML = campos.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
+}
+
+function texto(d) {
+  return [d.logradouro, d.complemento, d.bairro, d.localidade + '/' + d.uf, 'CEP ' + d.cep].filter(Boolean).join(', ');
+}
+
+$('copiar').onclick = async () => {
+  if (!atual) return;
+  try { await navigator.clipboard.writeText(texto(atual)); msg('Endereço copiado.', 'ok'); }
+  catch { msg('Não foi possível copiar automaticamente.', 'err'); }
+};
+
+/* ---- busca por endereço ---- */
+$('f-end').addEventListener('submit', async e => {
+  e.preventDefault();
+  const uf = $('uf').value, cidade = $('cidade').value.trim(), rua = $('rua').value.trim();
+  if (cidade.length < 3 || rua.length < 3) return msg('Cidade e rua precisam de pelo menos 3 letras.', 'err');
+  $('res').hidden = true;
+  try {
+    const url = API + uf + '/' + encodeURIComponent(cidade) + '/' + encodeURIComponent(rua) + '/json/';
+    const lista = await chamar(url, $('b-end'));
+    if (!Array.isArray(lista) || !lista.length) { $('lista').hidden = true; return msg('Nenhum CEP encontrado para esse endereço.', 'err'); }
+    $('lista').hidden = false;
+    $('lista-titulo').textContent = lista.length + (lista.length === 1 ? ' resultado' : ' resultados') + (lista.length >= 50 ? ' (limite do ViaCEP; refine a busca)' : '');
+    $('lista-itens').innerHTML = lista.map((d, i) =>
+      `<li><span><b>${esc(d.cep)}</b> · ${esc(d.logradouro)}${d.complemento ? ' (' + esc(d.complemento) + ')' : ''} – ${esc(d.bairro)}, ${esc(d.localidade)}/${esc(d.uf)}</span><button class="ghost" data-i="${i}">Ver</button></li>`
+    ).join('');
+    $('lista-itens').onclick = ev => {
+      const b = ev.target.closest('button[data-i]');
+      if (!b) return;
+      const d = lista[+b.dataset.i];
+      mostrar(d); salvarHist(d);
+      $('res').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+    msg('Busca concluída.', 'ok');
+  } catch (err) { msg(err.message, 'err'); }
+});
+
+/* ---- histórico (localStorage) ---- */
+const KEY = 'buscacep:hist';
+function lerHist() { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } }
+function salvarHist(d) {
+  const h = [d, ...lerHist().filter(x => x.cep !== d.cep)].slice(0, 8);
+  try { localStorage.setItem(KEY, JSON.stringify(h)); } catch {}
+  renderHist();
+}
+function renderHist() {
+  const h = lerHist();
+  $('hist').hidden = !h.length;
+  $('hist-itens').innerHTML = h.map((d, i) =>
+    `<li data-i="${i}"><span><b>${esc(d.cep)}</b> · ${esc(d.logradouro || d.localidade)} – ${esc(d.localidade)}/${esc(d.uf)}</span></li>`).join('');
+}
+$('hist-itens').onclick = e => {
+  const li = e.target.closest('li[data-i]');
+  if (!li) return;
+  const d = lerHist()[+li.dataset.i];
+  aba('cep'); $('cep').value = d.cep; ultimo = d.cep.replace(/\D/g, ''); mostrar(d); msg('');
+};
+$('limpar').onclick = () => { try { localStorage.removeItem(KEY); } catch {} renderHist(); };
+renderHist();
+}
+</script>
+</body>
