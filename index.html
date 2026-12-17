@@ -49,8 +49,8 @@ textarea{font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--li
 details summary{cursor:pointer;color:var(--muted);font-size:14px;min-height:32px}
 details textarea{width:100%;margin:8px 0}
 #cam-lista li.prov{background:light-dark(#dff0e5,#16301f);border-radius:8px;padding-inline:10px}
-.campos{display:grid;grid-template-columns:9.5em 5em minmax(0,1fr);gap:6px}
-@media(max-width:520px){.campos{grid-template-columns:1fr 1fr}.campos [data-f=obs]{grid-column:1/-1}}
+.campos{display:grid;grid-template-columns:minmax(0,1.3fr) 9.5em 5em minmax(0,1.5fr);gap:6px}
+@media(max-width:620px){.campos{grid-template-columns:1fr 1fr}.campos [data-f=obs],.campos [data-f=processo]{grid-column:1/-1}}
 .sit{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border-radius:99px;background:var(--line);color:var(--ink);margin-left:4px}
 .sit.cor{background:light-dark(#dff0e5,#16301f);color:var(--ok)}.sit.ok{background:light-dark(#e3ecf0,#1b2a33);color:light-dark(#2e6f8e,#8cc3dd)}.sit.nf{background:light-dark(#f8e0db,#3a1a14);color:var(--accent)}
 .tag{display:inline-block;font-size:13px;font-weight:700;color:var(--ok);margin-left:6px}
@@ -90,7 +90,7 @@ details textarea{width:100%;margin:8px 0}
     </div>
 
     <div id="f-cam" hidden>
-      <p class="dica">Fotografe o endereço no papel, bem de perto, com boa luz e o papel reto. O sistema lê o nome da rua e a cidade e busca o CEP correto no ViaCEP. Confira os campos antes de buscar: texto manuscrito costuma sair com erros.</p>
+      <p class="dica">Fotografe a carta inteira, com boa luz e o papel reto. O sistema lê o número do processo, o nome da rua e a cidade, e busca o CEP correto no ViaCEP. Confira os campos antes de buscar: texto manuscrito costuma sair com erros.</p>
       <div class="acoes">
         <label class="btn">Tirar foto<input type="file" id="foto" accept="image/*" capture="environment" hidden></label>
         <label class="btn ghost2">Escolher da galeria<input type="file" id="galeria" accept="image/*" hidden></label>
@@ -107,6 +107,7 @@ details textarea{width:100%;margin:8px 0}
           <div class="row">
             <label>Rua identificada <input id="cam-rua" required minlength="3"></label>
             <label>Número <input id="cam-num" inputmode="numeric"></label>
+            <label>Nº do processo <input id="cam-proc"></label>
             <label>Cidade <input id="cam-cidade" required minlength="3"></label>
             <label>UF <select id="cam-uf"></select></label>
           </div>
@@ -171,7 +172,7 @@ details textarea{width:100%;margin:8px 0}
   <h1>Relatório de conferência de CEP</h1>
   <p id="rel-info"></p>
   <table>
-    <thead><tr><th>#</th><th>Situação</th><th>CEP no papel</th><th>CEP correto</th><th>Logradouro</th><th>Nº</th><th>Bairro</th><th>Cidade/UF</th><th>Observação</th></tr></thead>
+    <thead><tr><th>#</th><th>Processo</th><th>Situação</th><th>CEP no papel</th><th>CEP correto</th><th>Logradouro</th><th>Nº</th><th>Bairro</th><th>Cidade/UF</th><th>Observação</th></tr></thead>
     <tbody id="rel-corpo"></tbody>
   </table>
 </section>
@@ -321,10 +322,10 @@ function lerHist() { try { return migrar(JSON.parse(localStorage.getItem(KEY)) |
 function guardar(h) { try { localStorage.setItem(KEY, JSON.stringify(h)); } catch {} }
 function gravar(h) { guardar(h); renderHist(); }
 function salvarHist(d, extra = {}) {
-  const h = lerHist(), id = d.cep || 'nf' + Date.now();
+  const h = lerHist(), id = extra.processo ? 'proc:' + extra.processo : d.cep || 'nf' + Date.now();
   const antigo = h.find(x => x.id === id);
   const preenchidos = Object.fromEntries(Object.entries(extra).filter(([, v]) => v));
-  const novo = { papel: '', num: '', obs: '', ...antigo, ...d, ...preenchidos, id, quando: antigo?.quando || Date.now() };
+  const novo = { processo: '', papel: '', num: '', obs: '', ...antigo, ...d, ...preenchidos, id, quando: antigo?.quando || Date.now() };
   gravar([novo, ...h.filter(x => x.id !== id)].slice(0, 1000));
 }
 function situacao(d) {
@@ -343,6 +344,7 @@ function renderHist() {
       <div class="info">
         <span class="abrir"><b>${d.cep ? esc(d.cep) : 'sem CEP'}</b> · ${esc(d.logradouro || d.localidade)}${d.bairro ? ', ' + esc(d.bairro) : ''} – ${esc(d.localidade)}/${esc(d.uf)} <span class="sit ${c}">${s}</span></span>
         <div class="campos">
+          <input class="obs" data-f="processo" placeholder="Nº do processo" value="${esc(d.processo)}" aria-label="Número do processo">
           <input class="obs" data-f="papel" placeholder="CEP no papel" inputmode="numeric" maxlength="9" value="${esc(d.papel)}" aria-label="CEP escrito no papel">
           <input class="obs" data-f="num" placeholder="Nº" inputmode="numeric" value="${esc(d.num)}" aria-label="Número">
           <input class="obs" data-f="obs" placeholder="Observação" value="${esc(d.obs)}" aria-label="Observação">
@@ -496,12 +498,23 @@ function lerCidade(t) {
   return cidade.length >= 3 ? { cidade, uf: achado[2].toUpperCase() } : null;
 }
 
+function lerProcesso(t) {
+  // 1º: formato NUP/SEI (ex.: 52600.012345/2026-11)
+  const conserta = x => x.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1');
+  const nup = conserta(t).match(/(?<!\d)\d{5}\s?\.\s?\d{6}\s?\/\s?\d{4}\s?-\s?\d{2}(?!\d)/);
+  if (nup) return nup[0].replace(/\s/g, '');
+  // 2º: o número que vem depois da palavra "processo" / "proc."
+  const m = t.match(/\bproc(?:esso|\.)?\s*(?:administrativo\s*)?(?:n[º°o.]*\s*)?[:\-–]?\s*([0-9Oo](?:[0-9Oo.\/\-]|\s(?=[0-9.\/\-])){3,30})/i);
+  return m ? conserta(m[1]).replace(/\s+/g, '').replace(/[.\/-]+$/, '') : '';
+}
+
 function identificar() {
   const t = $('ocr').value;
   $('cam-lista').innerHTML = '';
   const r = lerRua(t), c = lerCidade(t), cp = cepDoPapel(t);
   $('cam-rua').value = r ? (r.tipo + ' ' + r.nome).trim() : '';
   $('cam-num').value = r?.num || '';
+  $('cam-proc').value = lerProcesso(t);
   if (c) { $('cam-cidade').value = c.cidade; $('cam-uf').value = c.uf; }
   $('cam-papel').hidden = !cp;
   $('cam-papel').textContent = cp ? 'CEP escrito no papel: ' + cp + ' (vai para a coluna "CEP no papel" do relatório)' : '';
@@ -603,16 +616,16 @@ $('f-camb').addEventListener('submit', e => { e.preventDefault(); buscarCam(); }
 
 $('cam-lista').onclick = e => {
   if (e.target.id === 'ver-outros') { $('cam-lista').querySelectorAll('[data-outro]').forEach(li => li.hidden = false); e.target.closest('li').remove(); return; }
-  const papel = $('cam-papel').dataset.cep || '', num = $('cam-num').value.trim();
+  const papel = $('cam-papel').dataset.cep || '', num = $('cam-num').value.trim(), processo = $('cam-proc').value.trim();
   if (e.target.closest('button[data-nf]')) {
-    salvarHist({ cep: '', logradouro: expandir($('cam-rua').value.trim()), complemento: '', bairro: '', localidade: $('cam-cidade').value.trim(), uf: $('cam-uf').value }, { papel, num });
+    salvarHist({ cep: '', logradouro: expandir($('cam-rua').value.trim()), complemento: '', bairro: '', localidade: $('cam-cidade').value.trim(), uf: $('cam-uf').value }, { processo, papel, num });
     $('cam-lista').innerHTML = '';
     return msg('Registrado como "CEP não encontrado" na lista do relatório.', 'ok');
   }
   const b = e.target.closest('button[data-i]');
   if (!b) return;
   const { prov, nota, ...d } = camLista[+b.dataset.i];
-  salvarHist(d, { papel, num });
+  salvarHist(d, { processo, papel, num });
   mostrar(d);
   msg('CEP ' + d.cep + ' salvo na lista do relatório.', 'ok');
   $('res').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -630,7 +643,7 @@ $('xlsx').onclick = () => {
   const l = linhas();
   if (!l.length) return msg('A lista está vazia.', 'err');
   const dados = l.map((d, n) => ({
-    '#': n + 1, 'Situação': situacao(d)[0], 'CEP no papel': d.papel || '', 'CEP correto': d.cep || '',
+    '#': n + 1, 'Nº do processo': d.processo || '', 'Situação': situacao(d)[0], 'CEP no papel': d.papel || '', 'CEP correto': d.cep || '',
     'Logradouro': d.logradouro, 'Nº': d.num || '', 'Complemento': d.complemento, 'Bairro': d.bairro,
     'Cidade': d.localidade, 'UF': d.uf, 'Observação': d.obs || '',
     'Consultado em': d.quando ? new Date(d.quando).toLocaleString('pt-BR') : ''
@@ -638,8 +651,8 @@ $('xlsx').onclick = () => {
   const nome = 'relatorio-cep-' + new Date().toLocaleDateString('pt-BR').split('/').reverse().join('-');
   if (window.XLSX) {
     const ws = XLSX.utils.json_to_sheet(dados);
-    ws['!cols'] = [4, 22, 13, 13, 38, 7, 22, 22, 20, 5, 34, 18].map(w => ({ wch: w }));
-    ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: dados.length, c: 11 } }) };
+    ws['!cols'] = [4, 24, 22, 13, 13, 38, 7, 22, 22, 20, 5, 34, 18].map(w => ({ wch: w }));
+    ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: dados.length, c: 12 } }) };
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Conferência');
     XLSX.writeFile(wb, nome + '.xlsx');
@@ -659,7 +672,7 @@ $('pdf').onclick = () => {
   if (!l.length) return msg('A lista está vazia.', 'err');
   $('rel-info').textContent = l.length + ' endereço(s): ' + resumo(l) + ' · gerado em ' + hoje();
   $('rel-corpo').innerHTML = l.map((d, n) =>
-    `<tr><td>${n + 1}</td><td>${situacao(d)[0]}</td><td>${esc(d.papel)}</td><td><b>${esc(d.cep) || '—'}</b></td><td>${esc(d.logradouro)}${d.complemento ? ' (' + esc(d.complemento) + ')' : ''}</td><td>${esc(d.num)}</td><td>${esc(d.bairro)}</td><td>${esc(d.localidade)}/${esc(d.uf)}</td><td>${esc(d.obs)}</td></tr>`
+    `<tr><td>${n + 1}</td><td>${esc(d.processo)}</td><td>${situacao(d)[0]}</td><td>${esc(d.papel)}</td><td><b>${esc(d.cep) || '—'}</b></td><td>${esc(d.logradouro)}${d.complemento ? ' (' + esc(d.complemento) + ')' : ''}</td><td>${esc(d.num)}</td><td>${esc(d.bairro)}</td><td>${esc(d.localidade)}/${esc(d.uf)}</td><td>${esc(d.obs)}</td></tr>`
   ).join('');
   window.print(); // escolha "Salvar como PDF" no destino
 };
