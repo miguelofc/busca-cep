@@ -480,6 +480,8 @@ function lerRua(t) {
     if (!m) continue;
     let [nome, ...resto] = m[2].split(/\s*(?:,|;|\s-\s|\bn(?:[º°]|o\.?|\.)\s*(?=\d)|\bnúmero\b)\s*/i);
     nome = nome.replace(/\bcep\b.*$/i, '').trim();
+    // em palavras MAIÚSCULAS o leitor às vezes troca I por l e O por 0 (ex.: RlCARDO, J0SE)
+    nome = nome.split(/\s+/).map(w => /[A-ZÀ-Ú]{2}/.test(w) ? w.replace(/[l|]/g, 'I').replace(/0/g, 'O') : w).join(' ');
     let num = '';
     const fim = nome.match(/\s(\d{1,5})[a-z]?$/i);
     if (fim) { num = fim[1]; nome = nome.slice(0, fim.index).trim(); }
@@ -490,12 +492,26 @@ function lerRua(t) {
 }
 
 function lerCidade(t) {
-  const re = new RegExp('([A-Za-zÀ-ú][A-Za-zÀ-ú\\s\']{2,}?)\\s*[-/–]\\s*(' + UFS.join('|') + ')\\b', 'g');
-  let achado = null;
-  for (const m of t.matchAll(re)) achado = m;
-  if (!achado) return null;
-  const cidade = achado[1].replace(/\b(cep|cidade|município|municipio|bairro)\b.*?/gi, '').trim();
-  return cidade.length >= 3 ? { cidade, uf: achado[2].toUpperCase() } : null;
+  const UF = '(' + UFS.join('|') + ')';
+  // 1º: linha da carta "55705-970 - LIMOEIRO - PE" (a primeira é a do destinatário)
+  const comCep = t.match(new RegExp('\\d{5}\\s?-?\\s?\\d{3}\\s*[-–]\\s*([A-Za-zÀ-ú][A-Za-zÀ-ú\\s\']{1,40}?)\\s*[-/–]\\s*' + UF + '\\b', 'i'));
+  if (comCep) return { cidade: comCep[1].trim(), uf: comCep[2].toUpperCase() };
+  // 2º: qualquer "Cidade - UF" (ignora siglas como IPEM-PE e DR/PE)
+  const re = new RegExp('([A-Za-zÀ-ú][A-Za-zÀ-ú\\s\']{2,}?)\\s*[-/–]\\s*' + UF + '\\b', 'gi');
+  for (const m of t.matchAll(re)) {
+    const cidade = m[1].replace(/\b(cep|cidade|município|municipio|bairro)\b/gi, '').trim();
+    if (cidade.length >= 3 && !/^(ipem|dr|inmetro|correios)$/i.test(cidade)) return { cidade, uf: m[2].toUpperCase() };
+  }
+  return null;
+}
+
+// Na carta do IPEM o endereço certo fica no bloco "DESTINATÁRIO";
+// o "ENDEREÇO PARA DEVOLUÇÃO" (IPEM-PE, Recife) deve ser ignorado.
+function blocoDestinatario(t) {
+  const semDevolucao = t.replace(/ENDERE[ÇC]O\s+PARA\s+DEVOLU[\s\S]*?(?=DESTINAT|$)/gi, '\n');
+  const i = semDevolucao.search(/DESTINAT/i);
+  if (i < 0) return semDevolucao;
+  return semDevolucao.slice(i).split('\n').slice(0, 6).join('\n');
 }
 
 function lerProcesso(t) {
@@ -509,9 +525,9 @@ function lerProcesso(t) {
 }
 
 function identificar() {
-  const t = $('ocr').value;
+  const t = $('ocr').value, b = blocoDestinatario(t);
   $('cam-lista').innerHTML = '';
-  const r = lerRua(t), c = lerCidade(t), cp = cepDoPapel(t);
+  const r = lerRua(b) || lerRua(t), c = lerCidade(b) || lerCidade(t), cp = cepDoPapel(b) || cepDoPapel(t);
   $('cam-rua').value = r ? (r.tipo + ' ' + r.nome).trim() : '';
   $('cam-num').value = r?.num || '';
   $('cam-proc').value = lerProcesso(t);
