@@ -649,7 +649,10 @@ $('cam-lista').onclick = e => {
 
 /* ---- relatório ---- */
 const hoje = () => new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
-const linhas = () => lerHist().slice().reverse(); // ordem em que foram buscados
+const tipoCep = d => !d.cep ? 'Não encontrado' : d.logradouro ? 'Rua' : 'Geral da cidade';
+// ordem de trabalho no SGI: CEPs de rua primeiro, CEP geral depois, não encontrados por último
+const linhas = () => { const peso = d => ({ 'Rua': 0, 'Geral da cidade': 1 })[tipoCep(d)] ?? 2;
+  return lerHist().slice().reverse().sort((a, b) => peso(a) - peso(b)); };
 function resumo(l) {
   const c = {}; l.forEach(d => { const s = situacao(d)[0]; c[s] = (c[s] || 0) + 1; });
   return Object.entries(c).map(([s, n]) => n + ' ' + s.toLowerCase()).join(' · ');
@@ -659,7 +662,7 @@ $('xlsx').onclick = () => {
   const l = linhas();
   if (!l.length) return msg('A lista está vazia.', 'err');
   const dados = l.map((d, n) => ({
-    '#': n + 1, 'Nº do processo': d.processo || '', 'Situação': situacao(d)[0], 'CEP no papel': d.papel || '', 'CEP correto': d.cep || '',
+    '#': n + 1, 'Nº do processo': d.processo || '', 'Situação': situacao(d)[0], 'Tipo de CEP': tipoCep(d), 'CEP no papel': d.papel || '', 'CEP correto': d.cep || '',
     'Logradouro': d.logradouro, 'Nº': d.num || '', 'Complemento': d.complemento, 'Bairro': d.bairro,
     'Cidade': d.localidade, 'UF': d.uf, 'Observação': d.obs || '',
     'Consultado em': d.quando ? new Date(d.quando).toLocaleString('pt-BR') : ''
@@ -667,8 +670,8 @@ $('xlsx').onclick = () => {
   const nome = 'relatorio-cep-' + new Date().toLocaleDateString('pt-BR').split('/').reverse().join('-');
   if (window.XLSX) {
     const ws = XLSX.utils.json_to_sheet(dados);
-    ws['!cols'] = [4, 24, 22, 13, 13, 38, 7, 22, 22, 20, 5, 34, 18].map(w => ({ wch: w }));
-    ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: dados.length, c: 12 } }) };
+    ws['!cols'] = [4, 24, 22, 15, 13, 13, 38, 7, 22, 22, 20, 5, 34, 18].map(w => ({ wch: w }));
+    ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: dados.length, c: 13 } }) };
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Conferência');
     XLSX.writeFile(wb, nome + '.xlsx');
